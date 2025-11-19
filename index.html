@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pathfinding Visualizer</title>
+  <style>
+    :root{
+      --bg:#0f1724; --card:#0b1220; --accent:#06b6d4; --muted:#94a3b8;
+      --visited:#f59e0b; --path:#10b981; --wall:#111827; --start:#ef4444; --target:#818cf8;
+    }
+    *{box-sizing:border-box;font-family:Inter,Segoe UI,Roboto,Arial;margin:0;padding:0}
+    body{background:linear-gradient(180deg,#071024 0%, #071b2a 100%);color:#e6eef6;min-height:100vh;padding:28px;}
+    .app{max-width:1100px;margin:0 auto;background:rgba(255,255,255,0.02);border-radius:12px;padding:18px;box-shadow:0 6px 30px rgba(2,6,23,0.6);}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+    h1{font-size:20px;color:var(--accent)}
+    .controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    select,input[type=range],button{background:transparent;border:1px solid rgba(255,255,255,0.06);color:inherit;padding:8px 10px;border-radius:8px}
+    button{cursor:pointer}
+    .grid{display:grid;gap:4px;background:transparent;padding:12px;border-radius:8px;overflow:auto}
+    .node{width:28px;height:28px;border-radius:6px;background:rgba(255,255,255,0.03);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--muted);user-select:none}
+    .node.wall{background:var(--wall);box-shadow:inset 0 1px 0 rgba(255,255,255,0.02)}
+    .node.visited{background:var(--visited);transition:background 120ms}
+    .node.path{background:var(--path);transition:background 120ms}
+    .node.start{background:var(--start);color:#fff}
+    .node.target{background:var(--target);color:#fff}
+    .legend{display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap}
+    .legend .item{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+    .box{width:18px;height:18px;border-radius:4px}
+    footer{margin-top:14px;color:var(--muted);font-size:13px}
+    .row {display:flex;gap:8px;align-items:center}
+    .muted{color:var(--muted);font-size:13px}
+    @media (max-width:720px){ .node{width:22px;height:22px} }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>Pathfinding Visualizer — BFS / DFS / Dijkstra</h1>
+      <div class="controls">
+        <select id="algorithm">
+          <option value="bfs">BFS (unweighted)</option>
+          <option value="dfs">DFS (unweighted)</option>
+          <option value="dijkstra">Dijkstra (weighted)</option>
+        </select>
+
+        <label class="row">
+          Speed
+          <input id="speed" type="range" min="10" max="200" value="50" />
+        </label>
+
+        <button id="startBtn">Start</button>
+        <button id="clearBtn">Clear</button>
+        <button id="mazeBtn">Random Maze</button>
+        <button id="weightBtn">Toggle Weights</button>
+      </div>
+    </header>
+
+    <div class="muted" style="margin-bottom:8px;">
+      Click to toggle walls. Shift+Click to move <b>Start</b>. Ctrl+Click to move <b>Target</b>.
+    </div>
+
+    <div id="grid" class="grid" style="grid-template-columns: repeat(30, auto)"></div>
+
+    <div class="legend">
+      <div class="item"><div class="box" style="background:var(--start)"></div> Start</div>
+      <div class="item"><div class="box" style="background:var(--target)"></div> Target</div>
+      <div class="item"><div class="box" style="background:var(--wall)"></div> Wall</div>
+      <div class="item"><div class="box" style="background:var(--visited)"></div> Visited</div>
+      <div class="item"><div class="box" style="background:var(--path)"></div> Final Path</div>
+    </div>
+
+    <footer>
+      Built with plain HTML/CSS/JS • Good for interviews & demos
+    </footer>
+  </div>
+
+  <script>
+  // -------------------- Configuration --------------------
+  const ROWS = 20;          // change for grid size
+  const COLS = 30;
+  const gridEl = document.getElementById('grid');
+  const startBtn = document.getElementById('startBtn');
+  const clearBtn = document.getElementById('clearBtn');
+  const mazeBtn = document.getElementById('mazeBtn');
+  const weightBtn = document.getElementById('weightBtn');
+  const algSelect = document.getElementById('algorithm');
+  const speedInput = document.getElementById('speed');
+
+  // -------------------- State --------------------
+  let grid = []; // 2D array of node objects
+  let start = {r: Math.floor(ROWS/2), c: Math.floor(COLS/4)};
+  let target = {r: Math.floor(ROWS/2), c: Math.floor(3*COLS/4)};
+  let useWeights = false;
+  let animating = false;
+
+  // -------------------- Node Factory --------------------
+  function createNode(r,c){
+    return {
+      r,c,
+      wall:false,
+      weight:1,   // for Dijkstra: default 1; higher if weighted node
+      visited:false,
+      prev:null,
+      el:null
+    };
+  }
+
+  // -------------------- Render Grid --------------------
+  function buildGrid(){
+    gridEl.style.gridTemplateColumns = `repeat(${COLS}, auto)`;
+    grid = [];
+    gridEl.innerHTML = '';
+    for(let r=0;r<ROWS;r++){
+      const row=[];
+      for(let c=0;c<COLS;c++){
+        const node = createNode(r,c);
+        const div = document.createElement('div');
+        div.className = 'node';
+        div.dataset.r = r; div.dataset.c = c;
+        div.title = `${r},${c}`;
+        node.el = div;
+        attachEvents(div);
+        row.push(node);
+        gridEl.appendChild(div);
+      }
+      grid.push(row);
+    }
+    placeStartTarget();
+    updateAllUI();
+  }
+
+  // -------------------- UI Helpers --------------------
+  function updateNodeUI(node){
+    const el = node.el;
+    el.className = 'node';
+    if(node.wall) el.classList.add('wall');
+    if(node.visited) el.classList.add('visited');
+    if(node.inPath) el.classList.add('path');
+    if(node.r === start.r && node.c === start.c) el.classList.add('start');
+    if(node.r === target.r && node.c === target.c) el.classList.add('target');
+    if(useWeights && node.weight>1 && !node.wall) {
+      el.style.boxShadow = 'inset 0 0 0 2px rgba(255,255,255,0.02)';
+      el.style.opacity = 0.9;
+      el.innerText = node.weight>1? node.weight : '';
+    } else {
+      el.innerText = '';
+      el.style.opacity = 1;
+    }
+  }
+  function updateAllUI(){ for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) updateNodeUI(grid[r][c]); }
+
+  function placeStartTarget(){
+    // ensure start/target within bounds and not on walls
+    grid[start.r][start.c].wall=false;
+    grid[target.r][target.c].wall=false;
+  }
+
+  // -------------------- Interaction --------------------
+  function attachEvents(div){
+    div.addEventListener('click', (e)=>{
+      if(animating) return;
+      const r = +div.dataset.r, c = +div.dataset.c;
+      if(e.shiftKey){ // move start
+        start = {r,c};
+      } else if(e.ctrlKey || e.metaKey){ // move target
+        target = {r,c};
+      } else {
+        // toggle wall or weight depending on mode
+        if(useWeights){
+          const node = grid[r][c];
+          if(node.r===start.r && node.c===start.c) return;
+          if(node.r===target.r && node.c===target.c) return;
+          node.weight = node.weight===1 ? 5 : 1; // toggle between 1 and 5
+          node.wall = false;
+        } else {
+          const node = grid[r][c];
+          if(node.r===start.r && node.c===start.c) return;
+          if(node.r===target.r && node.c===target.c) return;
+          node.wall = !node.wall;
+        }
+      }
+      updateAllUI();
+    });
+    // optional: drag to create walls
+    let dragging=false;
+    div.addEventListener('mousedown', (e)=>{ if(e.buttons===1 && !e.shiftKey && !e.ctrlKey){ dragging=true; }});
+    div.addEventListener('mouseover', (e)=>{ if(dragging && !useWeights && !animating){ const r=+div.dataset.r,c=+div.dataset.c; const node=grid[r][c]; if(!(node.r===start.r && node.c===start.c) && !(node.r===target.r && node.c===target.c)) node.wall=true; updateNodeUI(node);} });
+    window.addEventListener('mouseup', ()=>{ dragging=false; });
+  }
+
+  // -------------------- Algorithms --------------------
+  function neighbors(node){
+    const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+    const res = [];
+    for(const [dr,dc] of dirs){
+      const nr=node.r+dr, nc=node.c+dc;
+      if(nr>=0 && nr<ROWS && nc>=0 && nc<COLS) res.push(grid[nr][nc]);
+    }
+    return res;
+  }
+
+  // BFS (unweighted) - returns arrays: visitedOrder, path
+  function bfs(){
+    const startNode = grid[start.r][start.c];
+    const targetNode = grid[target.r][target.c];
+    const q = [];
+    resetVisits();
+    q.push(startNode); startNode.visited=true;
+    const visitedOrder = [];
+    while(q.length){
+      const cur = q.shift();
+      visitedOrder.push(cur);
+      if(cur === targetNode) break;
+      for(const nb of neighbors(cur)){
+        if(nb.wall || nb.visited) continue;
+        nb.visited = true;
+        nb.prev = cur;
+        q.push(nb);
+      }
+    }
+    const path = reconstructPath(targetNode);
+    return {visitedOrder, path};
+  }
+
+  // DFS (iterative) - returns visited and path (may not be shortest)
+  function dfs(){
+    const startNode = grid[start.r][start.c];
+    const targetNode = grid[target.r][target.c];
+    const stack = [];
+    resetVisits();
+    stack.push(startNode); startNode.visited=true;
+    const visitedOrder = [];
+    while(stack.length){
+      const cur = stack.pop();
+      visitedOrder.push(cur);
+      if(cur===targetNode) break;
+      for(const nb of neighbors(cur)){
+        if(nb.wall || nb.visited) continue;
+        nb.visited=true;
+        nb.prev=cur;
+        stack.push(nb);
+      }
+    }
+    const path = reconstructPath(targetNode);
+    return {visitedOrder, path};
+  }
+
+  // Dijkstra (weights allowed)
+  function dijkstra(){
+    const startNode = grid[start.r][start.c];
+    const targetNode = grid[target.r][target.c];
+    resetVisits();
+    const dist = Array.from({length:ROWS}, ()=>Array(COLS, Infinity));
+    const visitedOrder = [];
+    // Min-heap using simple array with sort (good for small grid)
+    const pq = [];
+    dist[startNode.r][startNode.c] = 0;
+    pq.push({node:startNode, d:0});
+    while(pq.length){
+      pq.sort((a,b)=>a.d-b.d);
+      const {node:cur} = pq.shift();
+      if(cur.visited) continue;
+      cur.visited = true;
+      visitedOrder.push(cur);
+      if(cur === targetNode) break;
+      for(const nb of neighbors(cur)){
+        if(nb.wall) continue;
+        const nd = dist[cur.r][cur.c] + nb.weight;
+        if(nd < dist[nb.r][nb.c]){
+          dist[nb.r][nb.c] = nd;
+          nb.prev = cur;
+          pq.push({node:nb, d:nd});
+        }
+      }
+    }
+    const path = reconstructPath(targetNode);
+    return {visitedOrder, path};
+  }
+
+  function reconstructPath(targetNode){
+    const path=[];
+    let cur = targetNode;
+    if(!cur.prev && !(cur.r===start.r && cur.c===start.c)) return []; // no path
+    while(cur){
+      path.push(cur);
+      if(cur.prev) cur = cur.prev;
+      else break;
+    }
+    return path.reverse();
+  }
+
+  // -------------------- Utilities --------------------
+  function resetVisits(){
+    for(let r=0;r<ROWS;r++){
+      for(let c=0;c<COLS;c++){
+        const node = grid[r][c];
+        node.visited = false;
+        node.prev = null;
+        node.inPath = false;
+        // do not change walls/weight
+      }
+    }
+  }
+
+  // clear visited + path only
+  function clearVisitedPath(){
+    animating = false;
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++){
+      const n = grid[r][c];
+      n.visited = false; n.inPath=false; n.prev=null;
+    }
+    updateAllUI();
+  }
+
+  // fully reset
+  function clearAll(){
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++){
+      grid[r][c].wall=false;
+      grid[r][c].weight=1;
+      grid[r][c].visited=false;
+      grid[r][c].prev=null;
+      grid[r][c].inPath=false;
+    }
+    useWeights=false;
+    updateAllUI();
+  }
+
+  // -------------------- Animation --------------------
+  async function animate(visitedOrder, path){
+    animating = true;
+    const speed = Math.max(5, +speedInput.value);
+    for(const node of visitedOrder){
+      if(node.r===start.r && node.c===start.c) continue;
+      if(node.r===target.r && node.c===target.c) continue;
+      node.visited = true;
+      updateNodeUI(node);
+      await sleep(speed);
+    }
+    // show path
+    for(const node of path){
+      if(node.r===start.r && node.c===start.c) continue;
+      if(node.r===target.r && node.c===target.c) continue;
+      node.inPath = true;
+      updateNodeUI(node);
+      await sleep(40);
+    }
+    animating = false;
+  }
+
+  function sleep(ms){ return new Promise(res=>setTimeout(res, ms)); }
+
+  // -------------------- Maze Generator --------------------
+  function randomMaze(density=0.28){
+    clearVisitedPath();
+    for(let r=0;r<ROWS;r++){
+      for(let c=0;c<COLS;c++){
+        const node = grid[r][c];
+        if((node.r===start.r && node.c===start.c) || (node.r===target.r && node.c===target.c)) continue;
+        node.wall = Math.random() < density;
+      }
+    }
+    updateAllUI();
+  }
+
+  // -------------------- Events --------------------
+  startBtn.addEventListener('click', async ()=>{
+    if(animating) return;
+    clearVisitedPath();
+    const alg = algSelect.value;
+    let result;
+    if(alg === 'bfs') result = bfs();
+    else if(alg === 'dfs') result = dfs();
+    else result = dijkstra();
+    await animate(result.visitedOrder, result.path);
+  });
+
+  clearBtn.addEventListener('click', ()=>{ clearVisitedPath(); });
+
+  mazeBtn.addEventListener('click', ()=>{ randomMaze(0.3); });
+
+  weightBtn.addEventListener('click', ()=>{
+    useWeights = !useWeights;
+    // toggle weights: if enabling, set random weights on some nodes
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++){
+      const node = grid[r][c];
+      if(useWeights && !node.wall && !(node.r===start.r && node.c===start.c) && !(node.r===target.r && node.c===target.c)){
+        node.weight = Math.random() < 0.18 ? 6 : 1;
+      } else {
+        node.weight = 1;
+      }
+    }
+    updateAllUI();
+  });
+
+  // rebuild grid on load
+  buildGrid();
+
+  // Resize handling (optional)
+  window.addEventListener('resize', ()=> updateAllUI());
+
+  // Keyboard shortcuts (optional)
+  window.addEventListener('keydown', (e)=> {
+    if(e.key==='m') randomMaze(0.28);
+    if(e.key==='c') clearVisitedPath();
+  });
+
+  </script>
+</body>
+</html>
